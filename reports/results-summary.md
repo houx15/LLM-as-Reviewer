@@ -137,6 +137,17 @@ only distribution-level readouts extract it.*
   benchmark's untouched evaluation sample (with a reproduction check against
   the paper's published score for this model, plus a second model family) is
   the remaining step.
+- **The synthetic individuals contradict themselves.** Direct generation never
+  does (0%), but every stating-based method does: about 22% of synthetic people
+  report children yet "No Child" for age at first childbirth, and about 60% of
+  single people have a spouse's occupation (real data: 0% for both). Each answer
+  is drawn from its own distribution, coupled to the others only through pairwise
+  associations, so nothing enforces "has children, therefore has an age at first
+  childbirth". The benchmark's three test types do not check whether one
+  person's answers fit together, so the 0.55 does not reflect this. Adding the
+  review step removes roughly 10–20% of these contradictions (to 18% and 56%;
+  lower in 9 of 9 paired runs) without changing the benchmark score. These are
+  two checks chosen after inspecting one example, not an exhaustive list.
 - One anomaly worth knowing: generation already matches the political-view
   marginal (0.86) when all 21 questions are asked in one prompt, but collapses
   it (0.03) when asked one question at a time — prompt structure, not just
