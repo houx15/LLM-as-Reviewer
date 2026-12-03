@@ -20,6 +20,8 @@ from typing import Any
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from .budget import BudgetExceeded, WEEKLY_CAP_USD, WeeklyBudget
+
 load_dotenv()
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +59,9 @@ class LLMClient:
         api_key: str | None = None,
         base_url: str = "https://openrouter.ai/api/v1",
         max_workers: int = 16,
+        weekly_cap: float | None = WEEKLY_CAP_USD,
+        budget_cache_files: list | None = None,
+        default_reasoning: dict | None = None,
     ):
         self.cache_path = Path(cache_path)
         self.log_path = Path(log_path)
@@ -69,6 +74,16 @@ class LLMClient:
         self._cache = _RequestCache(self.cache_path)
         self._log_lock = threading.Lock()
         self.max_workers = max_workers
+        # Provider reasoning setting used when a call does not pass one, e.g.
+        # {"enabled": False} for hybrid models that think by default.
+        self.default_reasoning = default_reasoning
+        # This project's spend this week (from its own caches); a live call that
+        # would exceed the cap raises BudgetExceeded instead of being made.
+        self.budget = (
+            WeeklyBudget(weekly_cap, cache_files=budget_cache_files)
+            if weekly_cap
+            else None
+        )
 
     @staticmethod
     def request_hash(
@@ -79,20 +94,22 @@ class LLMClient:
         max_completion_tokens: int,
         response_format: dict[str, str] | None,
         seed: int | None,
+        reasoning: dict | None = None,
     ) -> str:
-        payload = json.dumps(
-            {
-                "model": model,
-                "messages": messages,
-                "temperature": temperature,
-                "top_p": top_p,
-                "max_completion_tokens": max_completion_tokens,
-                "response_format": response_format,
-                "seed": seed,
-            },
-            sort_keys=True,
-            ensure_ascii=False,
-        )
+        # "reasoning" enters the hash only when it is set, so hashes of earlier
+        # calls (made before this parameter existed) are unchanged.
+        payload_dict = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_completion_tokens": max_completion_tokens,
+            "response_format": response_format,
+            "seed": seed,
+        }
+        if reasoning is not None:
+            payload_dict["reasoning"] = reasoning
+        payload = json.dumps(payload_dict, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(payload.encode()).hexdigest()
 
     def chat(
@@ -108,17 +125,23 @@ class LLMClient:
         seed: int | None = None,
         max_retries: int = 5,
         purpose: str = "",
+        reasoning: dict | None = None,
     ) -> CallResult:
         """One chat completion, served from cache when possible.
 
         ``seed`` is a *label* recorded with the call (draw seeds live outside
         the API): setting a different seed forces a fresh API call for the
         same prompt, which is how independent runs redo their calls.
+        ``reasoning`` is passed through to the provider (e.g. ``{"enabled":
+        False}`` to switch a hybrid model's own thinking off).
         """
         seed = int(seed) if seed is not None else None
+        if reasoning is None:
+            reasoning = self.default_reasoning
         response_format = {"type": "json_object"} if json_mode else None
         req_hash = self.request_hash(
-            model, messages, temperature, top_p, max_completion_tokens, response_format, seed
+            model, messages, temperature, top_p, max_completion_tokens, response_format, seed,
+            reasoning,
         )
         meta = dict(meta or {})
         meta.setdefault("purpose", purpose)
@@ -133,6 +156,10 @@ class LLMClient:
                 usage=hit.get("usage", {}),
             )
 
+        if self.budget is not None:
+            prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
+            self.budget.check(model, prompt_chars // 4 + 200, max_completion_tokens)
+
         last_err: Exception | None = None
         for attempt in range(1, max_retries + 1):
             try:
@@ -145,6 +172,10 @@ class LLMClient:
                 )
                 if response_format is not None:
                     kwargs["response_format"] = response_format
+                # OpenRouter-specific parameters go through extra_body (the OpenAI
+                # SDK rejects unknown keyword arguments).
+                if reasoning is not None:
+                    kwargs["extra_body"] = {"reasoning": reasoning}
                 resp = self._client.chat.completions.create(**kwargs)
                 content = (resp.choices[0].message.content or "").strip()
                 if not content:
@@ -156,7 +187,13 @@ class LLMClient:
                         "completion_tokens": resp.usage.completion_tokens or 0,
                         "total_tokens": resp.usage.total_tokens or 0,
                     }
+                    details = getattr(resp.usage, "completion_tokens_details", None)
+                    reasoning_tokens = getattr(details, "reasoning_tokens", None)
+                    if reasoning_tokens:
+                        usage["reasoning_tokens"] = reasoning_tokens
                 model_version = getattr(resp, "model", model) or model
+                if self.budget is not None:
+                    self.budget.add(model_version, usage)
                 self._cache.put(
                     req_hash,
                     {
@@ -170,6 +207,8 @@ class LLMClient:
                 return CallResult(
                     content=content, model_version=model_version, cached=False, usage=usage
                 )
+            except BudgetExceeded:
+                raise
             except Exception as e:  # noqa: BLE001 - network/parse errors all retryable
                 last_err = e
                 wait = min(2 ** attempt, 30)

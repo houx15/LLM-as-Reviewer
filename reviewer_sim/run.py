@@ -186,12 +186,28 @@ def cmd_phase3(args) -> None:
           .agg(["mean", "std"]).round(3).to_string())
 
 
+def cmd_budget(_args) -> None:
+    from .budget import WEEKLY_CAP_USD, WeeklyBudget  # noqa: PLC0415
+
+    b = WeeklyBudget(WEEKLY_CAP_USD)
+    spent = b.spent()
+    print(f"week since {b.since:%Y-%m-%d %H:%M} UTC (Monday); cap ${b.cap:.2f} "
+          f"(rule: less than $200 a week)")
+    for model, usd in sorted(b.by_model.items(), key=lambda kv: -kv[1]):
+        print(f"  {model:40s} ${usd:.2f}")
+    if b.unpriced_calls:
+        print(f"  {b.unpriced_calls} calls have no price in configs/model_prices.json "
+              "and are not counted")
+    print(f"spent ${spent:.2f}; remaining ${b.cap - spent:.2f}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="reviewer_sim")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("split").set_defaults(func=cmd_split)
     sub.add_parser("models").set_defaults(func=cmd_models)
+    sub.add_parser("budget").set_defaults(func=cmd_budget)
 
     s1 = sub.add_parser("study1")
     s1.add_argument("--judge-model", required=True)

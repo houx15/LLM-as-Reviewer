@@ -13,8 +13,11 @@ not touched). Stages, each skipped when its result is already on disk:
   review_probe    a few review calls on stored P4 profiles (no scoring)
 
 Usage:
-  uv run python scripts/round2_baseline_review.py --model deepseek/deepseek-chat
+  uv run python scripts/round2_baseline_review.py --model deepseek/deepseek-v4.1-flash
   uv run python scripts/round2_baseline_review.py --model M --stages table_probe,review_probe
+
+Spend is limited by reviewer_sim/budget.py: less than the weekly cap for the
+whole project (runs/**/cache.jsonl), enforced before every live call.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from reviewer_sim import budget as bq  # noqa: E402
 from reviewer_sim import devdata  # noqa: E402
 from reviewer_sim.conditions import phase2 as p2  # noqa: E402
 from reviewer_sim.conditions.b4 import generate_b4  # noqa: E402
@@ -41,21 +45,17 @@ from reviewer_sim.llm import LLMClient  # noqa: E402
 from reviewer_sim.tables import ask_table_row, group_phrase  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-# USD per million tokens, by a substring of the model id
-PRICE = {
-    "deepseek": (0.26, 1.03),
-    "flash-lite": (0.10, 0.40),
-    "gpt-4o": (2.50, 10.00),
-    "gpt-5": (1.25, 10.00),
-    "qwen": (0.80, 1.00),
-}
 
 
 def spent(cache: Path, model: str) -> float:
-    key = next((k for k in PRICE if k in model), None)
-    if key is None or not cache.exists():
+    """This run's spend on ``model``, priced by configs/model_prices.json."""
+    prices = bq.load_prices()
+    key = bq.price_for(model, prices)
+    if key is None:
+        print(f"[round2] WARNING: no price for {model} in configs/model_prices.json; "
+              "spend is not counted", flush=True)
         return 0.0
-    pin, pout = PRICE[key]
+    pin, pout = key
     total = 0.0
     with open(cache, encoding="utf-8") as f:
         for line in f:
@@ -77,12 +77,16 @@ def main() -> None:
     ap.add_argument("--no-score", action="store_true")
     ap.add_argument("--cap", type=float, default=10.0, help="stop before exceeding this spend")
     ap.add_argument("--out", default=str(REPO / "runs" / "round2"))
+    ap.add_argument("--thinking", action="store_true",
+                    help="leave the model's own thinking mode on (deepseek v4.1 flash "
+                         "thinks by default and did not finish within 3000 tokens)")
     args = ap.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     cache = out / "cache" / "cache.jsonl"
-    client = LLMClient(cache_path=cache, log_path=out / "cache" / "calls.jsonl")
+    client = LLMClient(cache_path=cache, log_path=out / "cache" / "calls.jsonl",
+                       default_reasoning=None if args.thinking else {"enabled": False})
     rows = devdata.load_rows(args.rows)
     if args.max_rows:
         rows = rows.head(args.max_rows).reset_index(drop=True)
