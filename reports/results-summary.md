@@ -148,6 +148,16 @@ only distribution-level readouts extract it.*
   review step removes roughly 10–20% of these contradictions (to 18% and 56%;
   lower in 9 of 9 paired runs) without changing the benchmark score. These are
   two checks chosen after inspecting one example, not an exhaustive list.
+- **A programmatic final check removes these contradictions at no detectable
+  cost to the score.** Replacing only the contradicted answer (redraw the age at
+  first childbirth among the numeric values; give single people no spouse) brings
+  both to 0% and leaves the score unchanged within noise on the one run tested:
+  0.604 → 0.610 overall, Type 1 0.360 → 0.361, Type 2 0.782 → 0.783 (run-to-run
+  SD for this method and wording is 0.028). Re-drawing the whole profile until it
+  is consistent gives 0.610–0.614. The marginals of the four involved answers move
+  slightly away from the real data (distance summed over the four: 0.557 → 0.630).
+  One wording and one run: no cost was detected, which is not proof that there is
+  none. Whether a model review adds anything beyond this rule is untested.
 - One anomaly worth knowing: generation already matches the political-view
   marginal (0.86) when all 21 questions are asked in one prompt, but collapses
   it (0.03) when asked one question at a time — prompt structure, not just
